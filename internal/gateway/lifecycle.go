@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -103,14 +102,11 @@ func (s *Server) serveRequest(
 // authorize authenticates the key and applies the per-customer rate limit,
 // writing the error response itself when either fails.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (store.Key, bool) {
-	// Only rejected keys are throttled, and only per peer address: a proxy puts
-	// every customer on one address, so capping all pre-auth traffic would cap
-	// paying customers together. A refusal here happens before any key is hashed
-	// or any query touches the single SQLite connection.
-	peer := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		peer = host
-	}
+	// Only rejected keys are throttled, and only per client address: a refusal
+	// here happens before any key is hashed or any query touches the single
+	// SQLite connection. clientPeer resolves the real caller through the proxy's
+	// X-Forwarded-For, or all customers behind one proxy share a budget.
+	peer := clientPeer(r)
 	now := time.Now()
 	if s.authFails.blocked(peer, now) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(authThrottleWindow.Seconds())))
