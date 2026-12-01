@@ -70,6 +70,14 @@ func (s *Server) maintenancePass(ctx context.Context, alert bool) {
 	} else if pruned > 0 {
 		log.Printf("gateway: pruned %d upstream error rows older than %d days", pruned, upstreamKeepDays)
 	}
+	// A pending top-up claim nobody decided keeps its one-pending index occupied
+	// until someone acts on it. The TTL is the promise that it stops mattering;
+	// nothing used to call the sweep that makes that true.
+	if swept, err := s.db.SweepExpiredClaims(ctx); err != nil {
+		log.Printf("gateway: claim sweep: %v", err)
+	} else if swept > 0 {
+		log.Printf("gateway: rejected %d expired top-up claim(s)", swept)
+	}
 	if alert {
 		s.maybeAlertUpstream(ctx, time.Now())
 	}

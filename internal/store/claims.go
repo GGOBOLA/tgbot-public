@@ -44,7 +44,21 @@ func (d *DB) OpenClaim(ctx context.Context, telegramID int64, amount ledger.Amou
 	}
 	created := nowUnix()
 	expires := created + int64(claimTTL/time.Second)
-	res, err := d.db.ExecContext(ctx,
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TopUpClaim{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Clear this customer's own expired claim first, so the one-pending index
+	// stops blocking them on the tap that matters even if no sweep has run. A
+	// night with nobody at the dashboard used to lock a customer out for good.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE claims SET status = 'rejected', decided_at = ?
+		 WHERE telegram_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`,
+		created, telegramID, created); err != nil {
+		return TopUpClaim{}, err
+	}
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO claims (telegram_id, amount, status, created_at, expires_at) VALUES (?, ?, 'pending', ?, ?)`,
 		telegramID, int64(amount), created, expires)
 	if err != nil {
@@ -55,6 +69,9 @@ func (d *DB) OpenClaim(ctx context.Context, telegramID int64, amount ledger.Amou
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return TopUpClaim{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return TopUpClaim{}, err
 	}
 	return TopUpClaim{ID: id, TelegramID: telegramID, Amount: amount, Status: "pending", CreatedAt: created}, nil
@@ -89,6 +106,18 @@ func (d *DB) ApproveClaim(ctx context.Context, claimID, adminID int64) (ledger.A
 		return 0, ErrClaimSettled
 	}
 	if expiresAt.Valid && expiresAt.Int64 <= nowUnix() {
+		// Terminal, not merely refused: an expired claim left pending keeps the
+		// one-pending index occupied and can never be approved, so the customer
+		// could not open another one and the card stayed on the admin's list
+		// forever. Reject it in the same transaction that says so.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE claims SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'`,
+			nowUnix(), claimID); err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
 		return 0, ErrClaimExpired
 	}
 
