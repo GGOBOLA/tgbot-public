@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,6 +14,10 @@ import (
 // actually presents a bad key consumes budget, which leaves a legitimate client
 // retrying a key unaffected while a guessing flood runs out after authThrottleLimit
 // attempts per window.
+//
+// The bucket is keyed on clientPeer, not on RemoteAddr: behind the TLS proxy the
+// deploy guide requires, RemoteAddr is the proxy for every customer, so twenty
+// anonymous bad keys used to lock out every paying customer on that address.
 const (
 	authThrottleLimit  = 20
 	authThrottleWindow = 5 * time.Minute
@@ -85,4 +92,29 @@ func (a *authFailures) sweep(now time.Time) int {
 		}
 	}
 	return dropped
+}
+
+// clientPeer names the address an auth failure is charged to. r.RemoteAddr alone
+// is the proxy's address when the gateway sits behind the TLS proxy the deploy
+// guide describes, which makes one attacker's bad keys every customer's problem.
+// A proxy appends to X-Forwarded-For, so the rightmost entry is the address the
+// proxy itself saw and the client cannot overwrite it; earlier entries are
+// whatever the client sent. A client that talks to the gateway directly can
+// choose its own bucket, which is fine: the budget is a cost guard, not a
+// permission.
+func clientPeer(r *http.Request) string {
+	const maxForwarded = 512 // the header is client-supplied; bound what we parse
+	if raw := r.Header.Get("X-Forwarded-For"); raw != "" {
+		if len(raw) > maxForwarded {
+			raw = raw[:maxForwarded]
+		}
+		parts := strings.Split(raw, ",")
+		if candidate := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(candidate) != nil {
+			return candidate
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }

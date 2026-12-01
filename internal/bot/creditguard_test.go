@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"testing"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -53,18 +54,22 @@ func TestAdminCreditTwoCustomersFromOneMessage(t *testing.T) {
 	}
 }
 
+// A second deliberate credit from the same card is a fresh press, so it lands as
+// long as it is outside the double-tap window.
 func TestAdminCreditSameCustomerAndAmountAgainFromSameMessage(t *testing.T) {
 	b, _, codec := newTestBot(t)
 	ctx := context.Background()
 	if err := b.db.EnsureCustomer(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
+	defer shortenTapWindow()()
 	amount := ledger.Amount(50) * ledger.UsecPerMYR
 	token, err := codec.Sign("admin_credit:7:" + itoa(int64(amount)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b.Route(ctx, creditTap(1, token, 500, "payment-1"))
+	time.Sleep(2 * creditTapWindow)
 	b.Route(ctx, creditTap(1, token, 500, "payment-2"))
 
 	bal, err := b.db.Balance(ctx, 7)
@@ -88,5 +93,40 @@ func TestAdminCreditDoubleTapWithUnchangedBalanceClaimsOnce(t *testing.T) {
 	}
 	if guard.claim(key) {
 		t.Fatal("second tap with unchanged balance was claimed")
+	}
+}
+
+// shortenTapWindow shrinks the double-tap window for one test and returns the
+// restore func, so a deliberate-repeat test does not sleep for three seconds.
+func shortenTapWindow() func() {
+	old := creditTapWindow
+	creditTapWindow = 5 * time.Millisecond
+	return func() { creditTapWindow = old }
+}
+
+// The README promises a double tap cannot pay twice. Two presses of one button
+// are two callback queries with two ids on the same card, and the first credit
+// changes the balance, so the guard used to miss the second one.
+func TestAdminCreditDoubleTapCreditsOnce(t *testing.T) {
+	b, _, codec := newTestBot(t)
+	ctx := context.Background()
+	if err := b.db.EnsureCustomer(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	amount := ledger.Amount(50) * ledger.UsecPerMYR
+	token, err := codec.Sign("admin_credit:7:" + itoa(int64(amount)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.Route(ctx, creditTap(1, token, 500, "tap-1"))
+	b.Route(ctx, creditTap(1, token, 500, "tap-2"))
+
+	bal, err := b.db.Balance(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bal != amount {
+		t.Fatalf("balance = %d, want one credit of %d", bal, amount)
 	}
 }

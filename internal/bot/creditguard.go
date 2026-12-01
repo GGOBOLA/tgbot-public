@@ -26,16 +26,25 @@ func newCreditGuard() *creditGuard {
 // claim records the key and reports whether this is the first tap inside the
 // window. Expired entries are pruned on the way through, so the map cannot grow
 // without bound.
-func (g *creditGuard) claim(key string) bool {
+func (g *creditGuard) claim(key string) bool { return g.claimFor(key, g.ttl) }
+
+// claimFor is claim with the window chosen by the caller. The window belongs to
+// the gesture it guards, not to the map: two presses of one button are a double
+// tap, two deliberate credits minutes apart are not, and one entry must not be
+// held to a window another caller chose.
+func (g *creditGuard) claimFor(key string, window time.Duration) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
+	if window <= 0 || window > g.ttl {
+		window = g.ttl
+	}
 	for k, at := range g.seen {
 		if now.Sub(at) > g.ttl {
 			delete(g.seen, k)
 		}
 	}
-	if _, ok := g.seen[key]; ok {
+	if at, ok := g.seen[key]; ok && now.Sub(at) < window {
 		return false
 	}
 	g.seen[key] = now

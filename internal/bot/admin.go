@@ -78,9 +78,13 @@ func (b *Bot) onAdminCustomer(ctx context.Context, cq *tgbotapi.CallbackQuery, o
 	return b.show(chat, msg, screens.AdminCustomer(acct, entries, AdminCreditAmounts))
 }
 
-// onAdminCredit credits a customer. The ledger ref is keyed to the admin, the
-// message and the amount, so a double tap on the same button is one credit —
-// the unique index, not the button state, is what enforces it.
+// creditTapWindow is how long a second press of the same credit button counts as
+// the same tap. Two presses are two callback queries with two ids, so the tap
+// itself has to be recognised by time and target, not by identity.
+var creditTapWindow = 3 * time.Second
+
+// onAdminCredit credits a customer. Two presses of one button are one credit;
+// a deliberate second credit is a fresh press after the window.
 func (b *Bot) onAdminCredit(ctx context.Context, cq *tgbotapi.CallbackQuery, owner, arg int64) error {
 	amount := ledger.Amount(arg)
 	if !isAdminCreditAmount(amount) {
@@ -90,21 +94,21 @@ func (b *Bot) onAdminCredit(ctx context.Context, cq *tgbotapi.CallbackQuery, own
 
 	_, msgID := target(cq)
 
-	// A double tap must not credit twice, but a second deliberate credit from
-	// the same dashboard message (this bot reuses one message id for every
-	// screen) must not be swallowed either. The guard covers the first; the ref
-	// below carries the customer *and* the callback id, so two customers — or
-	// two real taps — can never collide on the ledger's unique ref.
-	priorBalance, err := b.db.Balance(ctx, owner)
-	if err != nil {
+	// A double tap must not credit twice. The key is the gesture: admin,
+	// customer, card and amount — deliberately NOT the balance read here, because
+	// the first credit changes that balance, so including it made the second tap
+	// of one button a fresh key and the customer was paid twice. The window is
+	// short (creditTapWindow); a deliberate repeat is a new press after it, and
+	// the ledger ref below still makes a redelivered callback idempotent.
+	if _, err := b.db.Balance(ctx, owner); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			b.answer(cq.ID, "That customer no longer exists.")
 			return nil
 		}
 		return err
 	}
-	key := fmt.Sprintf("%d:%d:%d:%d:%d", cq.From.ID, owner, msgID, int64(amount), int64(priorBalance))
-	if !b.credits.claim(key) {
+	key := fmt.Sprintf("%d:%d:%d:%d", cq.From.ID, owner, msgID, int64(amount))
+	if !b.credits.claimFor(key, creditTapWindow) {
 		b.answer(cq.ID, "Duplicate press ignored. Press again if this credit was deliberate.")
 		return nil
 	}

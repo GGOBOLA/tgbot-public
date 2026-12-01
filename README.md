@@ -91,7 +91,7 @@ Billed token counts are authoritative; provider-reported tokens are informationa
 - **Reconcile**: run `bash scripts/reconcile.sh` to compare usage and ledger totals.
 - **Logs**: `journalctl -u tgbot -f`; bot tokens and `sk-` keys are redacted.
 - **Balance**: one warning at RM 2.00, then HTTP 402 at zero.
-- **Exposure**: the gateway binds loopback and terminates no TLS; put a TLS proxy in front to publish it.
+- **Exposure**: the gateway binds loopback and terminates no TLS; put a TLS proxy in front to publish it. Failed-key throttling is charged to the real client, read from the rightmost `X-Forwarded-For` entry (what the proxy saw); without the header it falls back to the peer address.
 
 ## Docs
 

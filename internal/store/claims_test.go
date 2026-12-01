@@ -64,8 +64,13 @@ func TestExpiredClaimCannotBeApproved(t *testing.T) {
 	if err := d.db.QueryRowContext(ctx, `SELECT status FROM claims WHERE id = ?`, claim.ID).Scan(&status); err != nil {
 		t.Fatal(err)
 	}
-	if status != "pending" {
-		t.Fatalf("expired claim status = %q, want pending", status)
+	// Terminal: an expired claim left pending kept the one-pending index and
+	// could never be approved, so the customer could not top up again at all.
+	if status != "rejected" {
+		t.Fatalf("expired claim status = %q, want rejected", status)
+	}
+	if _, err := d.OpenClaim(ctx, 202, ledger.Amount(10)*ledger.UsecPerMYR); err != nil {
+		t.Fatalf("claim after an expired one = %v, want it to open", err)
 	}
 }
 

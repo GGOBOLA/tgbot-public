@@ -2,12 +2,17 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"tgbot/internal/ledger"
+	"tgbot/internal/store"
 )
 
 // TestUpstreamDisasterAlert fires once when failures reach the threshold,
@@ -82,5 +87,37 @@ func TestUpstreamAlertUnderThreshold(t *testing.T) {
 	h.srv.maybeAlertUpstream(ctx, time.Now())
 	if fired != 0 {
 		t.Fatalf("alert fired below threshold (%d calls)", fired)
+	}
+}
+
+// A pending claim whose 72h deadline passed must stop blocking the customer, and
+// the hourly pass is what makes that true for claims nobody taps on.
+func TestMaintenanceSweepsExpiredClaims(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, func(w http.ResponseWriter, r *http.Request) {})
+	if _, err := h.store.OpenClaim(ctx, 42, 10*ledger.UsecPerMYR); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.SweepExpiredClaims(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Not yet expired: the pass must leave it alone.
+	h.srv.maintenancePass(ctx, false)
+	if _, err := h.store.OpenClaim(ctx, 42, 20*ledger.UsecPerMYR); !errors.Is(err, store.ErrClaimOpen) {
+		t.Fatalf("live claim was swept: %v", err)
+	}
+
+	// Backdate it past the deadline and run the pass again.
+	raw, err := sql.Open("sqlite", "file:"+h.dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(ctx, `UPDATE claims SET expires_at = strftime('%s','now') - 1 WHERE telegram_id = 42`); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.maintenancePass(ctx, false)
+	if _, err := h.store.OpenClaim(ctx, 42, 20*ledger.UsecPerMYR); err != nil {
+		t.Fatalf("expired claim still blocks a new one after the maintenance pass: %v", err)
 	}
 }
